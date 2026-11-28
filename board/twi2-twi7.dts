@@ -1,0 +1,41 @@
+/dts-v1/;
+/plugin/;
+
+/* Header pins 27/28 (PD17/PD16) and 3/5 (PJ23/PJ22), plus their 2.2k pull-ups. */
+
+/ {
+	fragment@0 {
+		target = <&twi2>;
+		__overlay__ {
+			status = "okay";
+			pinctrl-names = "default", "sleep";
+			pinctrl-0 = <&twi2_pins_default>;
+			pinctrl-1 = <&twi2_pins_sleep>;
+			clock-frequency = <400000>;
+			twi_drv_used = <1>;
+			twi-supply = <&reg_dc1sw2>;
+		};
+	};
+
+	fragment@1 {
+		target = <&twi7>;
+		__overlay__ {
+			status = "okay";
+			pinctrl-names = "default", "sleep";
+			pinctrl-0 = <&twi7_pins_default>;
+			pinctrl-1 = <&twi7_pins_sleep>;
+			clock-frequency = <400000>;
+			twi_drv_used = <1>;
+			twi-supply = <&reg_dc1sw2>;
+		};
+	};
+
+	/* VCC33-LCD feeds R50/R51 and R30/R215. The switch boots disabled. */
+	fragment@2 {
+		target = <&reg_dc1sw1>;
+		__overlay__ {
+			regulator-always-on;
+			regulator-boot-on;
+		};
+	};
+};
