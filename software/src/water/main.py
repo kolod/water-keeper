@@ -27,6 +27,7 @@ from water.board import (
     read_status,
     set_outputs,
 )
+from water.daemon import require_daemon_stopped
 from water.db import Database
 from water.lcd import DEFAULT_ADDRESS as LCD_ADDRESS
 from water.lcd import Hd44780, LcdError, build_user_screen
@@ -258,6 +259,7 @@ def main(argv: list[str] | None = None) -> None:
         help="debug logging",
     )
     args = parser.parse_args(argv)
+    require_daemon_stopped()
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,

@@ -18,6 +18,8 @@ from enum import Enum
 
 from smbus2 import SMBus, i2c_msg
 
+from water.daemon import require_daemon_stopped
+
 DEFAULT_ADDRESS = 0x44
 
 CMD_SOFT_RESET = 0x30A2
@@ -177,6 +179,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--reset", action="store_true", help="soft-reset before measuring")
     parser.add_argument("--status", action="store_true", help="print the status register")
     args = parser.parse_args(argv)
+    require_daemon_stopped()
 
     try:
         with SMBus(args.bus) as i2c:

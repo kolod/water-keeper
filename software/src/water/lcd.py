@@ -19,6 +19,8 @@ from dataclasses import dataclass
 
 from smbus2 import SMBus
 
+from water.daemon import require_daemon_stopped
+
 DEFAULT_ADDRESS = 0x27
 COLS = 20
 ROWS = 4
@@ -303,6 +305,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--clear", action="store_true", help="clear the display and exit")
     parser.add_argument("--off", action="store_true", help="turn backlight off")
     args = parser.parse_args(argv)
+    require_daemon_stopped()
 
     try:
         with SMBus(args.bus) as bus:

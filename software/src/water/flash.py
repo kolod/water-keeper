@@ -16,6 +16,8 @@ from pathlib import Path
 
 from smbus2 import SMBus, i2c_msg
 
+from water.daemon import require_daemon_stopped
+
 CMD_INFO = 0x01
 CMD_WRITE = 0x02
 CMD_READ = 0x03
@@ -241,6 +243,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--no-go", action="store_true", help="do not start the application")
     parser.add_argument("--info", action="store_true", help="print bootloader info and exit")
     args = parser.parse_args(argv)
+    require_daemon_stopped()
 
     def on_page(offset: int) -> None:
         print(f"wrote 0x{offset:04x}", end="\r", flush=True)

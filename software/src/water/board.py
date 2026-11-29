@@ -17,6 +17,8 @@ from dataclasses import dataclass
 
 from smbus2 import SMBus, i2c_msg
 
+from water.daemon import require_daemon_stopped
+
 APP_ADDRESS = 0x37
 BOOT_ADDRESS = 0x32
 
@@ -293,6 +295,7 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     args = parser.parse_args(argv)
+    require_daemon_stopped()
 
     try:
         with SMBus(args.bus) as i2c:

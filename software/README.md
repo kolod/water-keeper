@@ -12,6 +12,26 @@ Default buses on the Cubie A7Z header: `/dev/i2c-2` (pins 27/28) and
 `/dev/i2c-7` (pins 3/5). Application address `0x37`, bootloader `0x32`,
 SHT3x `0x44`, LCD PCF8574 `0x27`.
 
+## Install as a daemon
+
+Installs a systemd service that starts the automaton on boot:
+
+```bash
+cd software
+uv run install --bus 2
+uv run install --bus 2 --lcd-addr 0x3F
+uv run install --bus 2 --user          # user unit instead of system
+uv run install --remove
+```
+
+System install writes `/etc/systemd/system/water-keeper.service`, keeps the DB
+in `/var/lib/water-keeper/water.db`, and runs as the current user with the
+`i2c` supplementary group. Manage with `systemctl status water-keeper` and
+`journalctl -u water-keeper -f`.
+
+I2C tools (`water`, `board`, `flash`, `sht3x`, `lcd`) refuse to start while the
+daemon is running and print how to stop it (`sudo systemctl stop water-keeper`).
+
 ## Automaton
 
 Polls the board at 10 Hz and the SHT3x once a minute. The 20×4 HD44780 shows
