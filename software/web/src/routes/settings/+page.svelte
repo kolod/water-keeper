@@ -28,7 +28,7 @@
 		if (view.applied) {
 			stopPoll();
 			if (wasPending) {
-				message = 'Збережено і підхоплено автоматом';
+				message = 'Збережено і підхоплено';
 			}
 		}
 	}
@@ -39,7 +39,7 @@
 			try {
 				applyView(await api.settings());
 			} catch {
-				/* keep waiting; automaton may still catch up */
+				/* keep waiting */
 			}
 		}, 1000);
 	}
@@ -61,9 +61,7 @@
 		message = '';
 		try {
 			applyView(await api.saveSettings(form));
-			message = form.applied
-				? 'Збережено і підхоплено автоматом'
-				: 'Збережено — очікуємо автомат…';
+			message = form.applied ? 'Збережено і підхоплено' : 'Збережено';
 			if (!form.applied) {
 				startPoll();
 			}
@@ -74,6 +72,18 @@
 		}
 	}
 </script>
+
+{#if !form.applied}
+	<div class="banner" role="status">
+		<svg class="mark" viewBox="0 0 24 24" aria-hidden="true">
+			<path
+				fill="currentColor"
+				d="M12 2.5 1.8 21h20.4L12 2.5Zm0 5.2c.6 0 1 .5 1 1.1v5.2c0 .6-.4 1.1-1 1.1s-1-.5-1-1.1V8.8c0-.6.4-1.1 1-1.1Zm0 9.3a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4Z"
+			/>
+		</svg>
+		<span>Автомат ще не підхопив нові параметри</span>
+	</div>
+{/if}
 
 <section class="card">
 	<h1>Налаштування</h1>
@@ -103,13 +113,6 @@
 			</div>
 		{/if}
 	</form>
-	<p class="sync" class:ok={form.applied} class:pending={!form.applied}>
-		{#if form.applied}
-			Автомат працює з поточними параметрами
-		{:else}
-			Автомат ще не підхопив зміни (якщо демон офлайн — статус зависне)
-		{/if}
-	</p>
 	{#if message}<p>{message}</p>{/if}
 	{#if error}<p class="error">{error}</p>{/if}
 </section>
@@ -132,16 +135,22 @@
 		grid-column: 1 / -1;
 	}
 
-	.sync {
-		margin: 1rem 0 0;
-		color: var(--muted);
+	.banner {
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+		margin-bottom: 1rem;
+		padding: 0.85rem 1rem;
+		border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
+		border-radius: var(--radius);
+		background: color-mix(in srgb, var(--warn) 16%, var(--bg-elevated));
+		color: var(--text);
 	}
 
-	.sync.ok {
-		color: var(--ok);
-	}
-
-	.sync.pending {
+	.mark {
+		width: 1.45rem;
+		height: 1.45rem;
+		flex: 0 0 auto;
 		color: var(--warn);
 	}
 </style>

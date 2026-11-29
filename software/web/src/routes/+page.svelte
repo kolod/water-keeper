@@ -18,6 +18,18 @@
 		return 'готовий';
 	}
 
+	function tankLabel(overview: Overview): string {
+		if (!overview.automaton.online) return '—';
+		switch (overview.automaton.tank) {
+			case 'full':
+				return 'повний';
+			case 'empty':
+				return 'пустий';
+			default:
+				return 'середній';
+		}
+	}
+
 	async function refresh() {
 		try {
 			[overview, consumption, climate, doors] = await Promise.all([
@@ -42,7 +54,7 @@
 {#if error}<p class="error">{error}</p>{/if}
 
 {#if overview}
-	<section class="grid cols-4">
+	<section class="grid cols-5">
 		<article class="card">
 			<div class="muted">Автомат</div>
 			<div class="metric" class:ok={overview.automaton.online && overview.automaton.board_ok} class:warn={overview.automaton.online && !overview.automaton.board_ok} class:bad={!overview.automaton.online}>
@@ -60,6 +72,28 @@
 					{/if}
 				{:else}
 					<span>немає heartbeat</span>
+				{/if}
+			</div>
+		</article>
+		<article class="card">
+			<div class="muted">Бак</div>
+			<div
+				class="metric"
+				class:ok={overview.automaton.online && overview.automaton.tank === 'full'}
+				class:warn={overview.automaton.online && overview.automaton.tank === 'mid'}
+				class:bad={overview.automaton.online && overview.automaton.tank === 'empty'}
+			>
+				{tankLabel(overview)}
+			</div>
+			<div class="muted">
+				{#if !overview.automaton.online}
+					немає даних
+				{:else if overview.automaton.tank === 'full'}
+					верхній рівень
+				{:else if overview.automaton.tank === 'empty'}
+					нижній рівень
+				{:else}
+					між датчиками
 				{/if}
 			</div>
 		</article>
@@ -165,9 +199,9 @@
 		font-size: 1.2rem;
 	}
 
-	@media (min-width: 900px) {
-		:global(.grid.cols-4) {
-			grid-template-columns: repeat(4, minmax(0, 1fr));
+	@media (min-width: 1100px) {
+		:global(.grid.cols-5) {
+			grid-template-columns: repeat(5, minmax(0, 1fr));
 		}
 	}
 </style>

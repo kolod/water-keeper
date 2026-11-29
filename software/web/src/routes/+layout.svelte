@@ -2,7 +2,7 @@
 	import '../app.css';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { page } from '$app/stores';
+	import { page } from '$app/state';
 	import { api, type AutomatonStatus, type Me } from '#lib/api';
 	import type { LayoutProps } from './$types';
 
@@ -10,9 +10,18 @@
 	let me = $state<Me | null>(null);
 	let automaton = $state<AutomatonStatus | null>(null);
 	let bootstrapped = $state(false);
+	let resolvingSession = $state(false);
 	let error = $state('');
 
-	const publicPath = $derived($page.url.pathname === '/login');
+	const publicPath = $derived(page.url.pathname === '/login');
+
+	async function loadMe(): Promise<Me | null> {
+		try {
+			return await api.me();
+		} catch {
+			return null;
+		}
+	}
 
 	async function refreshAutomaton() {
 		if (!me || publicPath) {
@@ -26,38 +35,52 @@
 		}
 	}
 
-	onMount(async () => {
-		try {
-			me = await api.me();
-		} catch {
-			me = null;
-		} finally {
-			bootstrapped = true;
-		}
-		await refreshAutomaton();
-		const id = setInterval(refreshAutomaton, 5000);
+	onMount(() => {
+		const id = setInterval(() => {
+			if (me && !publicPath) refreshAutomaton();
+		}, 5000);
 		return () => clearInterval(id);
 	});
 
 	$effect(() => {
-		if (!bootstrapped) return;
-		if (publicPath) {
-			if (me) goto('/');
-			return;
-		}
-		if (me) {
-			refreshAutomaton();
-			return;
-		}
+		const path = page.url.pathname;
+		const onLogin = path === '/login';
+
 		let cancelled = false;
-		api
-			.me()
-			.then((user) => {
-				if (!cancelled) me = user;
-			})
-			.catch(() => {
-				if (!cancelled) goto('/login');
-			});
+		(async () => {
+			if (!bootstrapped) {
+				resolvingSession = true;
+				me = await loadMe();
+				if (cancelled) return;
+				bootstrapped = true;
+				resolvingSession = false;
+			}
+
+			if (onLogin) {
+				if (me) {
+					goto('/');
+				}
+				return;
+			}
+
+			if (me) {
+				refreshAutomaton();
+				return;
+			}
+
+			// Just logged in: cookie exists but layout `me` is still null — reload session.
+			resolvingSession = true;
+			const user = await loadMe();
+			if (cancelled) return;
+			resolvingSession = false;
+			if (user) {
+				me = user;
+				refreshAutomaton();
+			} else {
+				goto('/login');
+			}
+		})();
+
 		return () => {
 			cancelled = true;
 		};
@@ -72,15 +95,9 @@
 
 <svelte:head>
 	<title>Water Keeper</title>
-	<link rel="preconnect" href="https://fonts.googleapis.com" />
-	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
-	<link
-		href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,600&display=swap"
-		rel="stylesheet"
-	/>
 </svelte:head>
 
-{#if !bootstrapped}
+{#if !bootstrapped || (resolvingSession && !publicPath && !me)}
 	<main class="shell"><p class="muted">Завантаження…</p></main>
 {:else if publicPath}
 	{@render children()}
@@ -117,10 +134,10 @@
 				</div>
 			</div>
 			<nav>
-				<a href="/" class:active={$page.url.pathname === '/'}>Огляд</a>
-				<a href="/settings" class:active={$page.url.pathname === '/settings'}>Налаштування</a>
+				<a href="/" class:active={page.url.pathname === '/'}>Огляд</a>
+				<a href="/settings" class:active={page.url.pathname === '/settings'}>Налаштування</a>
 				{#if me.can_manage_users}
-					<a href="/users" class:active={$page.url.pathname === '/users'}>Користувачі</a>
+					<a href="/users" class:active={page.url.pathname === '/users'}>Користувачі</a>
 				{/if}
 				<button class="secondary" onclick={logout}>Вийти</button>
 			</nav>

@@ -146,7 +146,13 @@ def create_app(db: Database) -> FastAPI:
             max_age=14 * 24 * 3600,
             path="/",
         )
-        return {"id": user.id, "username": user.username, "role": user.role}
+        return {
+            "id": user.id,
+            "username": user.username,
+            "role": user.role,
+            "can_edit_settings": user.can_edit_settings(),
+            "can_manage_users": user.can_manage_users(),
+        }
 
     @app.post("/api/logout")
     def logout(
@@ -159,7 +165,11 @@ def create_app(db: Database) -> FastAPI:
         return {"ok": True}
 
     @app.get("/api/me")
-    def me(user: Annotated[User, Depends(_current_user)]):
+    def me(request: Request, database: Annotated[Database, Depends(_db)]):
+        # Return null (200) for guests so the SPA bootstrap does not log a 401.
+        user = database.user_for_session(request.cookies.get(SESSION_COOKIE))
+        if user is None:
+            return None
         return {
             "id": user.id,
             "username": user.username,

@@ -49,7 +49,8 @@ Roles:
 - `service` — settings and logs; cannot create users or change roles
 - `user` — read-only
 
-Default account after first DB init: `admin` / `admin`.
+Default account after first DB init: `admin` / `admin`. Change it under
+**Користувачі → Мій пароль** (or the per-user **Пароль** button).
 
 Manual run (without the systemd unit):
 

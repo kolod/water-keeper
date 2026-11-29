@@ -13,7 +13,7 @@
 		error = '';
 		try {
 			await api.login(username, password);
-			goto('/');
+			await goto('/');
 		} catch (exc) {
 			error = exc instanceof Error ? exc.message : String(exc);
 		} finally {

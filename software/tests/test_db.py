@@ -95,6 +95,7 @@ def test_automaton_heartbeat_status(tmp_path: Path) -> None:
         paused=True,
         heater_on=False,
         low_water=False,
+        high_water=False,
         door_open=True,
         dose_pulses=225,
     )
@@ -103,9 +104,31 @@ def test_automaton_heartbeat_status(tmp_path: Path) -> None:
     assert status["board_ok"] is True
     assert status["paused"] is True
     assert status["door_open"] is True
+    assert status["tank"] == "mid"
     assert status["dose_pulses"] == 225
     assert status["dose_left_litres"] == 0.5
     assert status["settings_applied"] is True
+
+    db.touch_automaton(
+        board_ok=True,
+        paused=False,
+        heater_on=False,
+        low_water=True,
+        high_water=False,
+        door_open=False,
+        dose_pulses=0,
+    )
+    assert db.automaton_status()["tank"] == "empty"
+    db.touch_automaton(
+        board_ok=True,
+        paused=False,
+        heater_on=False,
+        low_water=False,
+        high_water=True,
+        door_open=False,
+        dose_pulses=0,
+    )
+    assert db.automaton_status()["tank"] == "full"
     db.close()
 
 

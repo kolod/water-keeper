@@ -7,10 +7,64 @@ import hashlib
 import os
 import secrets
 import sqlite3
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
+
+
+class _SerializedConnection:
+    """SQLite connection usable from many threads (uvicorn workers).
+
+    Buffers each statement's rows under a lock so callers can keep using
+    ``.execute(...).fetchone()`` / ``fetchall()`` / ``lastrowid``.
+    """
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+        self._lock = threading.RLock()
+
+    @property
+    def row_factory(self) -> Any:
+        return self._conn.row_factory
+
+    @row_factory.setter
+    def row_factory(self, value: Any) -> None:
+        self._conn.row_factory = value
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def executescript(self, sql_script: str) -> sqlite3.Cursor:
+        with self._lock:
+            return self._conn.executescript(sql_script)
+
+    def execute(self, sql: str, parameters: Any = ()) -> "_BufferedCursor":
+        with self._lock:
+            cursor = self._conn.execute(sql, parameters)
+            return _BufferedCursor(cursor)
+
+
+class _BufferedCursor:
+    def __init__(self, cursor: sqlite3.Cursor) -> None:
+        self.lastrowid = cursor.lastrowid
+        self.rowcount = cursor.rowcount
+        self._rows = cursor.fetchall()
+        self._index = 0
+
+    def fetchone(self) -> Any:
+        if self._index >= len(self._rows):
+            return None
+        row = self._rows[self._index]
+        self._index += 1
+        return row
+
+    def fetchall(self) -> list[Any]:
+        rows = self._rows[self._index :]
+        self._index = len(self._rows)
+        return rows
 
 DEFAULT_PULSES_PER_LITRE = 450
 DEFAULT_DOSE_LITRES = 1.0
@@ -125,17 +179,19 @@ class Database:
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(
+        raw = sqlite3.connect(
             self.path,
             isolation_level=None,
             check_same_thread=False,
             timeout=30.0,
         )
-        self._conn.row_factory = sqlite3.Row
+        raw.row_factory = sqlite3.Row
         # WAL lets the automaton and web UI share one DB safely across processes.
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=30000")
-        self._conn.execute("PRAGMA foreign_keys = ON")
+        raw.execute("PRAGMA journal_mode=WAL")
+        raw.execute("PRAGMA busy_timeout=30000")
+        raw.execute("PRAGMA foreign_keys = ON")
+        # Serialize access: FastAPI runs sync routes in a thread pool.
+        self._conn = _SerializedConnection(raw)
         self._migrate()
 
     def close(self) -> None:
@@ -204,6 +260,7 @@ class Database:
                 paused INTEGER NOT NULL DEFAULT 0,
                 heater_on INTEGER NOT NULL DEFAULT 0,
                 low_water INTEGER NOT NULL DEFAULT 0,
+                high_water INTEGER NOT NULL DEFAULT 0,
                 door_open INTEGER NOT NULL DEFAULT 0,
                 dose_pulses INTEGER NOT NULL DEFAULT 0
             );
@@ -266,6 +323,14 @@ class Database:
             self._conn.execute("INSERT INTO totals (id, water_pulses) VALUES (1, 0)")
         if self._conn.execute("SELECT 1 FROM runtime WHERE id = 1").fetchone() is None:
             self._conn.execute("INSERT INTO runtime (id) VALUES (1)")
+        runtime_cols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(runtime)").fetchall()
+        }
+        if "high_water" not in runtime_cols:
+            self._conn.execute(
+                "ALTER TABLE runtime ADD COLUMN high_water INTEGER NOT NULL DEFAULT 0"
+            )
         if self._conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None:
             self.create_user(
                 DEFAULT_ADMIN_USERNAME,
@@ -329,6 +394,7 @@ class Database:
         paused: bool,
         heater_on: bool,
         low_water: bool,
+        high_water: bool,
         door_open: bool,
         dose_pulses: int,
     ) -> None:
@@ -341,6 +407,7 @@ class Database:
                 paused = ?,
                 heater_on = ?,
                 low_water = ?,
+                high_water = ?,
                 door_open = ?,
                 dose_pulses = ?
             WHERE id = 1
@@ -351,6 +418,7 @@ class Database:
                 1 if paused else 0,
                 1 if heater_on else 0,
                 1 if low_water else 0,
+                1 if high_water else 0,
                 1 if door_open else 0,
                 int(dose_pulses),
             ),
@@ -362,7 +430,7 @@ class Database:
         row = self._conn.execute(
             """
             SELECT heartbeat_at, board_ok, paused, heater_on, low_water,
-                   door_open, dose_pulses
+                   high_water, door_open, dose_pulses
             FROM runtime WHERE id = 1
             """
         ).fetchone()
@@ -381,6 +449,14 @@ class Database:
                 online = age_s <= stale_after_s
         settings = self.get_settings()
         dose_pulses = int(row["dose_pulses"])
+        low_water = bool(row["low_water"])
+        high_water = bool(row["high_water"])
+        if low_water:
+            tank = "empty"
+        elif high_water:
+            tank = "full"
+        else:
+            tank = "mid"
         return {
             "online": online,
             "heartbeat_at": heartbeat_at or None,
@@ -388,7 +464,9 @@ class Database:
             "board_ok": bool(row["board_ok"]) if online else False,
             "paused": bool(row["paused"]),
             "heater_on": bool(row["heater_on"]),
-            "low_water": bool(row["low_water"]),
+            "low_water": low_water,
+            "high_water": high_water,
+            "tank": tank,
             "door_open": bool(row["door_open"]),
             "dose_pulses": dose_pulses,
             "dose_left_litres": dose_pulses / settings.pulses_per_litre,
@@ -687,10 +765,8 @@ class Database:
         ).fetchone()
         if row is None:
             return None
-        expires = datetime.fromisoformat(row["expires_at"])
-        if expires.tzinfo is None:
-            expires = expires.replace(tzinfo=timezone.utc)
-        if expires < utc_now():
+        expires = self._parse_ts(str(row["expires_at"] or ""))
+        if expires is None or expires < utc_now():
             self._conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
             return None
         return self._user_from_row(row)

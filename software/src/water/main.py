@@ -122,12 +122,14 @@ class Automaton:
         self._next_heartbeat = now + HEARTBEAT_PERIOD_S
         dose = 0 if status is None else status.dose
         low_water = False if status is None else status.low_water
+        high_water = False if status is None else status.high_water
         door_open = False if status is None else (not status.door_closed)
         self.db.touch_automaton(
             board_ok=board_ok,
             paused=self.paused,
             heater_on=self.heater_on,
             low_water=low_water,
+            high_water=high_water,
             door_open=door_open,
             dose_pulses=dose,
         )

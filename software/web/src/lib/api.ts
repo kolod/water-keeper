@@ -18,6 +18,8 @@ export type Settings = {
 	applied?: boolean;
 };
 
+export type TankLevel = 'full' | 'mid' | 'empty';
+
 export type AutomatonStatus = {
 	online: boolean;
 	heartbeat_at: string | null;
@@ -26,6 +28,8 @@ export type AutomatonStatus = {
 	paused: boolean;
 	heater_on: boolean;
 	low_water: boolean;
+	high_water: boolean;
+	tank: TankLevel;
 	door_open: boolean;
 	dose_pulses: number;
 	dose_left_litres: number;
@@ -78,7 +82,7 @@ export const api = {
 			body: JSON.stringify({ username, password })
 		}),
 	logout: () => request<{ ok: boolean }>('/api/logout', { method: 'POST' }),
-	me: () => request<Me>('/api/me'),
+	me: () => request<Me | null>('/api/me'),
 	overview: () => request<Overview>('/api/overview'),
 	automaton: () => request<AutomatonStatus>('/api/automaton'),
 	settings: () => request<Settings>('/api/settings'),
