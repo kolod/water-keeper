@@ -6,6 +6,8 @@ import subprocess
 
 SERVICE_NAME = "water-keeper"
 SERVICE_UNIT = f"{SERVICE_NAME}.service"
+WEB_SERVICE_NAME = "water-keeper-web"
+WEB_SERVICE_UNIT = f"{WEB_SERVICE_NAME}.service"
 
 
 def _is_active(*, system: bool) -> bool:

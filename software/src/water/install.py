@@ -1,8 +1,10 @@
-"""Install the water-keeper automaton as a systemd daemon.
+"""Install the water-keeper automaton and web UI as systemd daemons.
 
 ```bash
 cd software
 uv run install --bus 2
+uv run install --bus 2 --web-port 8080
+uv run install --bus 2 --no-web
 uv run install --bus 2 --remove
 ```
 """
@@ -17,9 +19,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-from water.daemon import SERVICE_NAME, SERVICE_UNIT
+from water.daemon import (
+    SERVICE_NAME,
+    SERVICE_UNIT,
+    WEB_SERVICE_NAME,
+    WEB_SERVICE_UNIT,
+)
 
 DEFAULT_DB_SYSTEM = Path("/var/lib/water-keeper/water.db")
+DEFAULT_WEB_HOST = "0.0.0.0"
+DEFAULT_WEB_PORT = 8080
 
 
 def _software_root() -> Path:
@@ -31,9 +40,9 @@ def _software_root() -> Path:
     raise SystemExit("could not locate the software project root")
 
 
-def _run(cmd: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+def _run(cmd: list[str], *, check: bool = True, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     print("+", " ".join(cmd))
-    return subprocess.run(cmd, check=check, text=True)
+    return subprocess.run(cmd, check=check, text=True, cwd=cwd)
 
 
 def _which_or_die(name: str) -> Path:
@@ -43,8 +52,8 @@ def _which_or_die(name: str) -> Path:
     return Path(path)
 
 
-def _water_executable(root: Path) -> Path:
-    candidate = root / ".venv" / "bin" / "water"
+def _venv_executable(root: Path, name: str) -> Path:
+    candidate = root / ".venv" / "bin" / name
     if not candidate.is_file():
         raise SystemExit(
             f"{candidate} is missing; run `uv sync` in {root} first "
@@ -53,7 +62,13 @@ def _water_executable(root: Path) -> Path:
     return candidate
 
 
-def _service_unit(
+def _unit_path(unit: str, *, system: bool) -> Path:
+    if system:
+        return Path(f"/etc/systemd/system/{unit}")
+    return Path.home() / ".config" / "systemd" / "user" / unit
+
+
+def _automaton_unit(
     *,
     user: str,
     root: Path,
@@ -101,6 +116,45 @@ def _service_unit(
     return "\n".join(lines)
 
 
+def _web_unit(
+    *,
+    user: str,
+    root: Path,
+    web_bin: Path,
+    db: Path,
+    host: str,
+    port: int,
+    system: bool,
+) -> str:
+    exec_start = f"{web_bin} --db {db} --host {host} --port {port}"
+    wanted = "multi-user.target" if system else "default.target"
+    lines = [
+        "[Unit]",
+        "Description=Water-keeper web UI",
+        "After=network-online.target local-fs.target",
+        "Wants=network-online.target",
+        "",
+        "[Service]",
+        "Type=simple",
+        f"WorkingDirectory={root}",
+        f"ExecStart={exec_start}",
+        "Restart=on-failure",
+        "RestartSec=3",
+        "Environment=PYTHONUNBUFFERED=1",
+    ]
+    if system:
+        lines.append(f"User={user}")
+    lines.extend(
+        [
+            "",
+            "[Install]",
+            f"WantedBy={wanted}",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
 def _systemctl(system: bool, *args: str, check: bool = True) -> None:
     cmd = ["systemctl"]
     if not system:
@@ -125,6 +179,22 @@ def _write_text(path: Path, content: str, *, system: bool) -> None:
     path.write_text(content)
 
 
+def _build_web_ui(root: Path) -> None:
+    web_dir = root / "web"
+    if not (web_dir / "package.json").is_file():
+        raise SystemExit(f"web UI sources missing at {web_dir}")
+    npm = _which_or_die("npm")
+    lock = web_dir / "package-lock.json"
+    if lock.is_file():
+        _run([str(npm), "ci"], cwd=web_dir)
+    else:
+        _run([str(npm), "install"], cwd=web_dir)
+    _run([str(npm), "run", "build"], cwd=web_dir)
+    index = web_dir / "build" / "index.html"
+    if not index.is_file():
+        raise SystemExit(f"web build failed: {index} is missing")
+
+
 def install(
     *,
     bus: int,
@@ -135,12 +205,15 @@ def install(
     no_lcd: bool,
     system: bool,
     start: bool,
+    with_web: bool,
+    web_host: str,
+    web_port: int,
 ) -> None:
     root = _software_root()
     user = getpass.getuser()
     uv = _which_or_die("uv")
     _run([str(uv), "sync", "--project", str(root)])
-    water_bin = _water_executable(root)
+    water_bin = _venv_executable(root, "water")
 
     if db is None:
         db = DEFAULT_DB_SYSTEM if system else (root / "water.db")
@@ -154,60 +227,93 @@ def install(
             db_dir.mkdir(parents=True, exist_ok=True)
             shutil.chown(db_dir, user=user)
 
-    unit = _service_unit(
-        user=user,
-        root=root,
-        water_bin=water_bin,
-        bus=bus,
-        db=db,
-        board_addr=board_addr,
-        sht_addr=sht_addr,
-        lcd_addr=lcd_addr,
-        no_lcd=no_lcd,
-        system=system,
-    )
+    units: list[tuple[str, str]] = [
+        (
+            SERVICE_UNIT,
+            _automaton_unit(
+                user=user,
+                root=root,
+                water_bin=water_bin,
+                bus=bus,
+                db=db,
+                board_addr=board_addr,
+                sht_addr=sht_addr,
+                lcd_addr=lcd_addr,
+                no_lcd=no_lcd,
+                system=system,
+            ),
+        )
+    ]
 
-    if system:
-        unit_path = Path(f"/etc/systemd/system/{SERVICE_UNIT}")
-    else:
-        unit_path = Path.home() / ".config" / "systemd" / "user" / SERVICE_UNIT
+    if with_web:
+        _build_web_ui(root)
+        web_bin = _venv_executable(root, "web")
+        units.append(
+            (
+                WEB_SERVICE_UNIT,
+                _web_unit(
+                    user=user,
+                    root=root,
+                    web_bin=web_bin,
+                    db=db,
+                    host=web_host,
+                    port=web_port,
+                    system=system,
+                ),
+            )
+        )
 
-    _write_text(unit_path, unit, system=system)
-    print(f"wrote {unit_path}")
+    for unit_name, content in units:
+        path = _unit_path(unit_name, system=system)
+        _write_text(path, content, system=system)
+        print(f"wrote {path}")
 
     _systemctl(system, "daemon-reload")
-    _systemctl(system, "enable", SERVICE_UNIT)
-    if start:
-        _systemctl(system, "restart", SERVICE_UNIT)
-        _systemctl(system, "--no-pager", "--full", "status", SERVICE_UNIT, check=False)
+    for unit_name, _ in units:
+        _systemctl(system, "enable", unit_name)
+        if start:
+            _systemctl(system, "restart", unit_name)
+            _systemctl(system, "--no-pager", "--full", "status", unit_name, check=False)
 
     print()
     print(f"daemon installed: {SERVICE_UNIT}")
     print(f"  bus={bus} db={db}")
+    if with_web:
+        print(f"web installed:    {WEB_SERVICE_UNIT}")
+        print(f"  url=http://{web_host}:{web_port}  db={db}")
+        print("  default login: admin / admin")
     if system:
         print(f"  manage: sudo systemctl status {SERVICE_NAME}")
+        if with_web:
+            print(f"          sudo systemctl status {WEB_SERVICE_NAME}")
         print(f"  logs:   journalctl -u {SERVICE_NAME} -f")
+        if with_web:
+            print(f"          journalctl -u {WEB_SERVICE_NAME} -f")
     else:
         print(f"  manage: systemctl --user status {SERVICE_NAME}")
+        if with_web:
+            print(f"          systemctl --user status {WEB_SERVICE_NAME}")
         print(f"  logs:   journalctl --user -u {SERVICE_NAME} -f")
+        if with_web:
+            print(f"          journalctl --user -u {WEB_SERVICE_NAME} -f")
         print("  tip: enable lingering for boot without login: loginctl enable-linger $USER")
 
 
 def remove(*, system: bool) -> None:
-    _systemctl(system, "disable", "--now", SERVICE_UNIT, check=False)
-    if system:
-        path = Path(f"/etc/systemd/system/{SERVICE_UNIT}")
-        _run(["sudo", "rm", "-f", str(path)], check=False)
-    else:
-        path = Path.home() / ".config" / "systemd" / "user" / SERVICE_UNIT
-        path.unlink(missing_ok=True)
+    for unit in (SERVICE_UNIT, WEB_SERVICE_UNIT):
+        _systemctl(system, "disable", "--now", unit, check=False)
+        path = _unit_path(unit, system=system)
+        if system:
+            _run(["sudo", "rm", "-f", str(path)], check=False)
+        else:
+            path.unlink(missing_ok=True)
     _systemctl(system, "daemon-reload", check=False)
-    print(f"removed {SERVICE_UNIT}")
+    print(f"removed {SERVICE_UNIT} and {WEB_SERVICE_UNIT}")
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Install water-keeper as a systemd daemon (uv run install)."
+        description="Install water-keeper automaton and web UI as systemd daemons."
     )
     parser.add_argument("--bus", type=int, help="Linux I2C bus number (required to install)")
     parser.add_argument("--db", type=Path, help="SQLite database path")
@@ -215,6 +321,18 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--sht-addr", default="0x44", help="SHT3x I2C address")
     parser.add_argument("--lcd-addr", default="0x27", help="PCF8574 LCD address")
     parser.add_argument("--no-lcd", action="store_true", help="disable the HD44780 display")
+    parser.add_argument(
+        "--no-web",
+        action="store_true",
+        help="install only the automaton (skip building and enabling the web UI)",
+    )
+    parser.add_argument("--web-host", default=DEFAULT_WEB_HOST, help="web UI bind address")
+    parser.add_argument(
+        "--web-port",
+        type=int,
+        default=DEFAULT_WEB_PORT,
+        help="web UI TCP port",
+    )
     parser.add_argument(
         "--user",
         action="store_true",
@@ -228,7 +346,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--remove",
         action="store_true",
-        help="disable and remove the systemd unit",
+        help="disable and remove the systemd units",
     )
     args = parser.parse_args(argv)
 
@@ -248,6 +366,9 @@ def main(argv: list[str] | None = None) -> None:
             no_lcd=args.no_lcd,
             system=system,
             start=not args.no_start,
+            with_web=not args.no_web,
+            web_host=args.web_host,
+            web_port=args.web_port,
         )
     except subprocess.CalledProcessError as exc:
         raise SystemExit(exc.returncode) from exc

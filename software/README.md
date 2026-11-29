@@ -14,27 +14,33 @@ SHT3x `0x44`, LCD PCF8574 `0x27`.
 
 ## Install as a daemon
 
-Installs a systemd service that starts the automaton on boot:
+Installs systemd services for the automaton and the web UI (builds the Svelte
+frontend with `npm` and enables both units):
 
 ```bash
 cd software
 uv run install --bus 2
 uv run install --bus 2 --lcd-addr 0x3F
-uv run install --bus 2 --user          # user unit instead of system
+uv run install --bus 2 --web-port 8080
+uv run install --bus 2 --no-web        # automaton only
+uv run install --bus 2 --user          # user units instead of system
 uv run install --remove
 ```
 
-System install writes `/etc/systemd/system/water-keeper.service`, keeps the DB
-in `/var/lib/water-keeper/water.db`, and runs as the current user with the
-`i2c` supplementary group. Manage with `systemctl status water-keeper` and
+System install writes `/etc/systemd/system/water-keeper.service` and
+`water-keeper-web.service`, keeps the DB in `/var/lib/water-keeper/water.db`,
+and runs as the current user (`i2c` supplementary group for the automaton).
+Manage with `systemctl status water-keeper` / `water-keeper-web` and
 `journalctl -u water-keeper -f`.
 
 I2C tools (`water`, `board`, `flash`, `sht3x`, `lcd`) refuse to start while the
-daemon is running and print how to stop it (`sudo systemctl stop water-keeper`).
+automaton daemon is running and print how to stop it
+(`sudo systemctl stop water-keeper`).
 
 ## Web UI
 
 Svelte monitoring/settings panel served by FastAPI from the same SQLite DB.
+`uv run install` builds and starts it by default on `http://0.0.0.0:8080`.
 
 Roles:
 
@@ -44,16 +50,18 @@ Roles:
 
 Default account after first DB init: `admin` / `admin`.
 
+Manual run (without the systemd unit):
+
 ```bash
 cd software/web
-npm install
+npm ci
 npm run build
 cd ..
 uv sync
-uv run web --db water.db --host 0.0.0.0 --port 8080
+uv run web --db /var/lib/water-keeper/water.db --host 0.0.0.0 --port 8080
 ```
 
-Open `http://<host>:8080`. For frontend development with API proxy:
+For frontend development with API proxy:
 
 ```bash
 uv run web --db water.db --port 8080
