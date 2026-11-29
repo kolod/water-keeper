@@ -52,6 +52,30 @@ def _which_or_die(name: str) -> Path:
     return Path(path)
 
 
+def _prompt_skip_web_without_npm() -> bool:
+    """Ask whether to continue without the web UI when ``npm`` is missing.
+
+    Returns True to skip web install. Aborts the whole install otherwise.
+    """
+    print("npm was not found in PATH.")
+    print("Install Node.js/npm first, or skip the web UI for now.")
+    print("  Debian/Ubuntu: sudo apt install npm")
+    print("  Or re-run with: uv run install --bus … --no-web")
+    if not sys.stdin.isatty():
+        raise SystemExit(
+            "non-interactive install cannot build the web UI without npm; "
+            "install npm or pass --no-web"
+        )
+    while True:
+        choice = input("Skip web UI and continue? [s]kip / [a]bort: ").strip().lower()
+        if choice in ("s", "skip"):
+            print("continuing without water-keeper-web")
+            return True
+        if choice in ("a", "abort", "q", "quit", ""):
+            raise SystemExit("install aborted; install npm and re-run, or use --no-web")
+        print("please answer s (skip) or a (abort)")
+
+
 def _venv_executable(root: Path, name: str) -> Path:
     candidate = root / ".venv" / "bin" / name
     if not candidate.is_file():
@@ -226,6 +250,10 @@ def install(
         else:
             db_dir.mkdir(parents=True, exist_ok=True)
             shutil.chown(db_dir, user=user)
+
+    if with_web and shutil.which("npm") is None:
+        if _prompt_skip_web_without_npm():
+            with_web = False
 
     units: list[tuple[str, str]] = [
         (

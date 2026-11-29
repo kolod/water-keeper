@@ -15,7 +15,8 @@ SHT3x `0x44`, LCD PCF8574 `0x27`.
 ## Install as a daemon
 
 Installs systemd services for the automaton and the web UI (builds the Svelte
-frontend with `npm` and enables both units):
+frontend with `npm` and enables both units). If `npm` is missing, the installer
+asks whether to skip the web UI or abort so you can install Node/npm first:
 
 ```bash
 cd software
