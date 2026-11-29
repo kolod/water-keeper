@@ -24,6 +24,8 @@ from water.db import (
     DEFAULT_ADMIN_PASSWORD,
     DEFAULT_ADMIN_USERNAME,
     Database,
+    LoginBanned,
+    LoginCooldown,
     Role,
     User,
 )
@@ -81,15 +83,60 @@ def _require_admin(user: Annotated[User, Depends(_current_user)]) -> User:
     return user
 
 
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        first = forwarded.split(",", 1)[0].strip()
+        if first:
+            return first
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
 def create_app(db: Database) -> FastAPI:
     app = FastAPI(title="Water Keeper", docs_url=None, redoc_url=None)
     app.state.db = db
 
     @app.post("/api/login")
-    def login(body: LoginBody, response: Response, database: Annotated[Database, Depends(_db)]):
+    def login(
+        body: LoginBody,
+        request: Request,
+        response: Response,
+        database: Annotated[Database, Depends(_db)],
+    ):
+        ip = _client_ip(request)
+        try:
+            database.assert_login_allowed(ip)
+        except LoginBanned as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"ip banned until {exc.until.isoformat()}",
+            ) from exc
+        except LoginCooldown as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"wait {exc.retry_after_s}s before next login attempt",
+                headers={"Retry-After": str(exc.retry_after_s)},
+            ) from exc
+
         user = database.authenticate(body.username, body.password)
         if user is None:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid credentials")
+            info = database.register_login_failure(ip)
+            if info["banned"]:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"ip banned until {info['banned_until']}",
+                )
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=(
+                    "invalid credentials; "
+                    f"wait {info['retry_after_s']}s before next attempt "
+                    f"({info['fail_count']}/10)"
+                ),
+            )
+        database.clear_login_failures(ip)
         token = database.create_session(user.id)
         response.set_cookie(
             SESSION_COOKIE,
@@ -261,6 +308,25 @@ def create_app(db: Database) -> FastAPI:
             database.delete_user(user_id)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True}
+
+    @app.get("/api/bans")
+    def list_bans(
+        user: Annotated[User, Depends(_require_admin)],
+        database: Annotated[Database, Depends(_db)],
+    ):
+        del user
+        return database.list_banned_ips()
+
+    @app.delete("/api/bans/{ip}")
+    def unban(
+        ip: str,
+        user: Annotated[User, Depends(_require_admin)],
+        database: Annotated[Database, Depends(_db)],
+    ):
+        del user
+        if not database.unban_ip(ip):
+            raise HTTPException(status_code=404, detail="ban not found")
         return {"ok": True}
 
     if STATIC_DIR.is_dir():

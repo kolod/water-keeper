@@ -20,9 +20,28 @@ DEFAULT_HEAT_OFF_C = 8.0
 DEFAULT_ADMIN_USERNAME = "admin"
 DEFAULT_ADMIN_PASSWORD = "admin"
 AUTOMATON_STALE_S = 5.0
+LOGIN_RETRY_WAIT_S = 30
+LOGIN_BAN_AFTER_FAILURES = 10
+LOGIN_BAN_S = 24 * 60 * 60
 
 Role = Literal["admin", "service", "user"]
 ROLES: tuple[Role, ...] = ("admin", "service", "user")
+
+
+class LoginCooldown(Exception):
+    """Raised when the client must wait before another login attempt."""
+
+    def __init__(self, retry_after_s: int) -> None:
+        self.retry_after_s = retry_after_s
+        super().__init__(f"wait {retry_after_s}s before next login attempt")
+
+
+class LoginBanned(Exception):
+    """Raised when the client IP is temporarily banned."""
+
+    def __init__(self, until: datetime) -> None:
+        self.until = until
+        super().__init__(f"ip banned until {until.isoformat()}")
 
 
 @dataclass(frozen=True)
@@ -187,6 +206,13 @@ class Database:
                 low_water INTEGER NOT NULL DEFAULT 0,
                 door_open INTEGER NOT NULL DEFAULT 0,
                 dose_pulses INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS login_guard (
+                ip TEXT PRIMARY KEY,
+                fail_count INTEGER NOT NULL DEFAULT 0,
+                last_fail_at TEXT NOT NULL DEFAULT '',
+                banned_until TEXT NOT NULL DEFAULT ''
             );
             """
         )
@@ -505,6 +531,101 @@ class Database:
         if row is None or not verify_password(password, row["password_hash"]):
             return None
         return self._user_from_row(row)
+
+    def _parse_ts(self, value: str) -> datetime | None:
+        if not value:
+            return None
+        try:
+            stamp = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return stamp
+
+    def _login_row(self, ip: str) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT ip, fail_count, last_fail_at, banned_until FROM login_guard WHERE ip = ?",
+            (ip,),
+        ).fetchone()
+
+    def assert_login_allowed(self, ip: str) -> None:
+        """Raise LoginBanned / LoginCooldown when the IP must not attempt login yet."""
+        row = self._login_row(ip)
+        if row is None:
+            return
+        now = utc_now()
+        banned_until = self._parse_ts(str(row["banned_until"] or ""))
+        if banned_until is not None and banned_until > now:
+            raise LoginBanned(banned_until)
+        last_fail = self._parse_ts(str(row["last_fail_at"] or ""))
+        if last_fail is not None and int(row["fail_count"]) > 0:
+            elapsed = (now - last_fail).total_seconds()
+            if elapsed < LOGIN_RETRY_WAIT_S:
+                raise LoginCooldown(int(LOGIN_RETRY_WAIT_S - elapsed) or 1)
+
+    def register_login_failure(self, ip: str) -> dict[str, object]:
+        """Record a failed login; ban the IP after enough failures."""
+        now = utc_now()
+        row = self._login_row(ip)
+        previous_ban = None if row is None else self._parse_ts(str(row["banned_until"] or ""))
+        if row is None or (previous_ban is not None and previous_ban <= now):
+            fail_count = 1
+        else:
+            fail_count = int(row["fail_count"]) + 1
+        banned_until = ""
+        if fail_count >= LOGIN_BAN_AFTER_FAILURES:
+            fail_count = LOGIN_BAN_AFTER_FAILURES
+            banned_until = (now + timedelta(seconds=LOGIN_BAN_S)).isoformat()
+        self._conn.execute(
+            """
+            INSERT INTO login_guard (ip, fail_count, last_fail_at, banned_until)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(ip) DO UPDATE SET
+                fail_count = excluded.fail_count,
+                last_fail_at = excluded.last_fail_at,
+                banned_until = excluded.banned_until
+            """,
+            (ip, fail_count, now.isoformat(), banned_until),
+        )
+        return {
+            "fail_count": fail_count,
+            "banned": bool(banned_until),
+            "banned_until": banned_until or None,
+            "retry_after_s": LOGIN_RETRY_WAIT_S,
+        }
+
+    def clear_login_failures(self, ip: str) -> None:
+        self._conn.execute("DELETE FROM login_guard WHERE ip = ?", (ip,))
+
+    def list_banned_ips(self) -> list[dict[str, object]]:
+        now = utc_now()
+        rows = self._conn.execute(
+            """
+            SELECT ip, fail_count, last_fail_at, banned_until
+            FROM login_guard
+            WHERE banned_until != ''
+            ORDER BY banned_until DESC
+            """
+        ).fetchall()
+        banned: list[dict[str, object]] = []
+        for row in rows:
+            until = self._parse_ts(str(row["banned_until"] or ""))
+            if until is None or until <= now:
+                continue
+            banned.append(
+                {
+                    "ip": str(row["ip"]),
+                    "fail_count": int(row["fail_count"]),
+                    "last_fail_at": str(row["last_fail_at"] or "") or None,
+                    "banned_until": until.isoformat(),
+                }
+            )
+        return banned
+
+    def unban_ip(self, ip: str) -> bool:
+        cur = self._conn.execute("DELETE FROM login_guard WHERE ip = ?", (ip,))
+        return cur.rowcount > 0
 
     def set_user_password(self, user_id: int, password: str) -> None:
         if self.get_user(user_id) is None:

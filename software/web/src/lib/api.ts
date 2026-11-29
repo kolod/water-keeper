@@ -42,6 +42,13 @@ export type Overview = {
 
 export type UserRow = { id: number; username: string; role: Role };
 
+export type BannedIp = {
+	ip: string;
+	fail_count: number;
+	last_fail_at: string | null;
+	banned_until: string;
+};
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
 	const response = await fetch(path, {
 		credentials: 'same-origin',
@@ -89,5 +96,8 @@ export const api = {
 		request<UserRow>('/api/users', { method: 'POST', body: JSON.stringify(body) }),
 	updateUser: (id: number, body: { password?: string; role?: Role }) =>
 		request<UserRow>(`/api/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-	deleteUser: (id: number) => request<{ ok: boolean }>(`/api/users/${id}`, { method: 'DELETE' })
+	deleteUser: (id: number) => request<{ ok: boolean }>(`/api/users/${id}`, { method: 'DELETE' }),
+	bans: () => request<BannedIp[]>('/api/bans'),
+	unban: (ip: string) =>
+		request<{ ok: boolean }>(`/api/bans/${encodeURIComponent(ip)}`, { method: 'DELETE' })
 };

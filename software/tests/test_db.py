@@ -2,7 +2,17 @@ from pathlib import Path
 
 import pytest
 
-from water.db import Database, verify_password
+from datetime import timedelta
+
+from water.db import (
+    LOGIN_BAN_AFTER_FAILURES,
+    LOGIN_RETRY_WAIT_S,
+    Database,
+    LoginBanned,
+    LoginCooldown,
+    utc_now,
+    verify_password,
+)
 from water.main import heater_should_run
 
 
@@ -29,6 +39,48 @@ def test_settings_roundtrip(tmp_path: Path) -> None:
     db.update_settings(dose_litres=1.0)
     assert db.settings_updated_at() != after_first
     assert not db.settings_applied()
+    db.close()
+
+
+def test_login_bruteforce_guard(tmp_path: Path) -> None:
+    db = Database(tmp_path / "water.db")
+    ip = "203.0.113.9"
+    db.assert_login_allowed(ip)
+
+    info = db.register_login_failure(ip)
+    assert info["fail_count"] == 1
+    assert info["banned"] is False
+    with pytest.raises(LoginCooldown) as cool:
+        db.assert_login_allowed(ip)
+    assert 0 < cool.value.retry_after_s <= LOGIN_RETRY_WAIT_S
+
+    db._conn.execute(
+        "UPDATE login_guard SET last_fail_at = ? WHERE ip = ?",
+        ((utc_now() - timedelta(seconds=LOGIN_RETRY_WAIT_S + 1)).isoformat(), ip),
+    )
+    db.assert_login_allowed(ip)
+
+    for _ in range(LOGIN_BAN_AFTER_FAILURES - 1):
+        db._conn.execute(
+            "UPDATE login_guard SET last_fail_at = ? WHERE ip = ?",
+            ((utc_now() - timedelta(seconds=LOGIN_RETRY_WAIT_S + 1)).isoformat(), ip),
+        )
+        info = db.register_login_failure(ip)
+    assert info["banned"] is True
+    assert info["fail_count"] == LOGIN_BAN_AFTER_FAILURES
+    with pytest.raises(LoginBanned):
+        db.assert_login_allowed(ip)
+
+    bans = db.list_banned_ips()
+    assert len(bans) == 1
+    assert bans[0]["ip"] == ip
+    assert db.unban_ip(ip) is True
+    assert db.list_banned_ips() == []
+    db.assert_login_allowed(ip)
+
+    db.register_login_failure(ip)
+    db.clear_login_failures(ip)
+    db.assert_login_allowed(ip)
     db.close()
 
 

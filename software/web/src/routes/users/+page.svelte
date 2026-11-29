@@ -1,9 +1,10 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { api, type Role, type UserRow } from '#lib/api';
+	import { api, type BannedIp, type Role, type UserRow } from '#lib/api';
 
 	let users = $state<UserRow[]>([]);
+	let bans = $state<BannedIp[]>([]);
 	let username = $state('');
 	let password = $state('');
 	let role = $state<Role>('user');
@@ -11,7 +12,7 @@
 	let message = $state('');
 
 	async function refresh() {
-		users = await api.users();
+		[users, bans] = await Promise.all([api.users(), api.bans()]);
 	}
 
 	onMount(async () => {
@@ -57,6 +58,26 @@
 			await refresh();
 		} catch (exc) {
 			error = exc instanceof Error ? exc.message : String(exc);
+		}
+	}
+
+	async function unban(ip: string) {
+		error = '';
+		try {
+			await api.unban(ip);
+			message = `IP ${ip} розбанено`;
+			await refresh();
+		} catch (exc) {
+			error = exc instanceof Error ? exc.message : String(exc);
+		}
+	}
+
+	function formatTs(value: string | null): string {
+		if (!value) return '—';
+		try {
+			return new Date(value).toLocaleString();
+		} catch {
+			return value;
 		}
 	}
 </script>
@@ -113,6 +134,35 @@
 	</form>
 	{#if message}<p>{message}</p>{/if}
 	{#if error}<p class="error">{error}</p>{/if}
+</section>
+
+<section class="card" style="margin-top: 1rem">
+	<h2>Забанені IP</h2>
+	<p class="muted">
+		Після 10 невдалих спроб входу IP блокується на добу; між спробами — пауза 30 с.
+	</p>
+	{#if bans.length === 0}
+		<p class="muted">Активних банів немає</p>
+	{:else}
+		<table>
+			<thead>
+				<tr><th>IP</th><th>Спроб</th><th>Остання</th><th>До</th><th></th></tr>
+			</thead>
+			<tbody>
+				{#each bans as ban}
+					<tr>
+						<td>{ban.ip}</td>
+						<td>{ban.fail_count}</td>
+						<td>{formatTs(ban.last_fail_at)}</td>
+						<td>{formatTs(ban.banned_until)}</td>
+						<td>
+							<button class="secondary" onclick={() => unban(ban.ip)}>Розбанити</button>
+						</td>
+					</tr>
+				{/each}
+			</tbody>
+		</table>
+	{/if}
 </section>
 
 <style>
