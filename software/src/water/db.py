@@ -109,8 +109,12 @@ class Database:
             self.path,
             isolation_level=None,
             check_same_thread=False,
+            timeout=30.0,
         )
         self._conn.row_factory = sqlite3.Row
+        # WAL lets the automaton and web UI share one DB safely across processes.
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=30000")
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._migrate()
 
@@ -131,7 +135,9 @@ class Database:
                 pulses_per_litre INTEGER NOT NULL,
                 dose_litres REAL NOT NULL,
                 heat_on_c REAL NOT NULL,
-                heat_off_c REAL NOT NULL
+                heat_off_c REAL NOT NULL,
+                updated_at TEXT NOT NULL,
+                applied_at TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS totals (
@@ -172,6 +178,26 @@ class Database:
             );
             """
         )
+        cols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(settings)").fetchall()
+        }
+        if "updated_at" not in cols:
+            self._conn.execute(
+                "ALTER TABLE settings ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''"
+            )
+            self._conn.execute(
+                "UPDATE settings SET updated_at = ? WHERE updated_at = ''",
+                (utc_now().isoformat(),),
+            )
+            cols.add("updated_at")
+        if "applied_at" not in cols:
+            self._conn.execute(
+                "ALTER TABLE settings ADD COLUMN applied_at TEXT NOT NULL DEFAULT ''"
+            )
+            self._conn.execute(
+                "UPDATE settings SET applied_at = updated_at WHERE applied_at = ''"
+            )
         row = self._conn.execute("SELECT 1 FROM settings WHERE id = 1").fetchone()
         if row is None:
             settings = Settings(
@@ -181,17 +207,21 @@ class Database:
                 heat_off_c=DEFAULT_HEAT_OFF_C,
             )
             settings.validate()
+            stamp = utc_now().isoformat()
             self._conn.execute(
                 """
                 INSERT INTO settings (
-                    id, pulses_per_litre, dose_litres, heat_on_c, heat_off_c
-                ) VALUES (1, ?, ?, ?, ?)
+                    id, pulses_per_litre, dose_litres, heat_on_c, heat_off_c,
+                    updated_at, applied_at
+                ) VALUES (1, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     settings.pulses_per_litre,
                     settings.dose_litres,
                     settings.heat_on_c,
                     settings.heat_off_c,
+                    stamp,
+                    stamp,
                 ),
             )
         if self._conn.execute("SELECT 1 FROM totals WHERE id = 1").fetchone() is None:
@@ -219,6 +249,39 @@ class Database:
         settings.validate()
         return settings
 
+    def settings_updated_at(self) -> str:
+        row = self._conn.execute(
+            "SELECT updated_at FROM settings WHERE id = 1"
+        ).fetchone()
+        return str(row["updated_at"])
+
+    def mark_settings_applied(self) -> None:
+        """Record that the automaton has loaded the current settings row."""
+        self._conn.execute(
+            "UPDATE settings SET applied_at = updated_at WHERE id = 1"
+        )
+
+    def settings_applied(self) -> bool:
+        row = self._conn.execute(
+            "SELECT updated_at, applied_at FROM settings WHERE id = 1"
+        ).fetchone()
+        return str(row["updated_at"]) == str(row["applied_at"])
+
+    def settings_view(self) -> dict[str, object]:
+        """Settings plus sync status for the web UI."""
+        settings = self.get_settings()
+        row = self._conn.execute(
+            "SELECT updated_at, applied_at FROM settings WHERE id = 1"
+        ).fetchone()
+        updated_at = str(row["updated_at"])
+        applied_at = str(row["applied_at"])
+        return {
+            **settings.__dict__,
+            "updated_at": updated_at,
+            "applied_at": applied_at,
+            "applied": updated_at == applied_at,
+        }
+
     def set_settings(self, settings: Settings) -> None:
         settings.validate()
         self._conn.execute(
@@ -227,7 +290,8 @@ class Database:
                 pulses_per_litre = ?,
                 dose_litres = ?,
                 heat_on_c = ?,
-                heat_off_c = ?
+                heat_off_c = ?,
+                updated_at = ?
             WHERE id = 1
             """,
             (
@@ -235,6 +299,7 @@ class Database:
                 settings.dose_litres,
                 settings.heat_on_c,
                 settings.heat_off_c,
+                utc_now().isoformat(),
             ),
         )
 

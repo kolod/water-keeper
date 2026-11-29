@@ -13,6 +13,9 @@ export type Settings = {
 	dose_litres: number;
 	heat_on_c: number;
 	heat_off_c: number;
+	updated_at?: string;
+	applied_at?: string;
+	applied?: boolean;
 };
 
 export type Overview = {

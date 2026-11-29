@@ -142,7 +142,7 @@ def create_app(db: Database) -> FastAPI:
         database: Annotated[Database, Depends(_db)],
     ):
         del user
-        return database.get_settings().__dict__
+        return database.settings_view()
 
     @app.put("/api/settings")
     def put_settings(
@@ -152,7 +152,7 @@ def create_app(db: Database) -> FastAPI:
     ):
         del user
         try:
-            updated = database.update_settings(
+            database.update_settings(
                 pulses_per_litre=body.pulses_per_litre,
                 dose_litres=body.dose_litres,
                 heat_on_c=body.heat_on_c,
@@ -160,7 +160,7 @@ def create_app(db: Database) -> FastAPI:
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return updated.__dict__
+        return database.settings_view()
 
     @app.get("/api/climate")
     def climate(

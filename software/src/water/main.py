@@ -40,6 +40,7 @@ BOARD_HZ = 10.0
 CLIMATE_PERIOD_S = 60.0
 LCD_PERIOD_S = 0.5
 LCD_REINIT_PERIOD_S = 60.0
+SETTINGS_POLL_S = 1.0
 DEFAULT_DB = Path("water.db")
 
 
@@ -85,10 +86,32 @@ class Automaton:
         self._next_climate = 0.0
         self._next_lcd = 0.0
         self._next_lcd_reinit = 0.0
+        self._next_settings = 0.0
         self._settings = db.get_settings()
+        self._settings_updated_at = db.settings_updated_at()
+        self.db.mark_settings_applied()
 
     def reload_settings(self) -> None:
         self._settings = self.db.get_settings()
+        self._settings_updated_at = self.db.settings_updated_at()
+        self.db.mark_settings_applied()
+
+    def _poll_settings(self, now: float) -> None:
+        if now < self._next_settings:
+            return
+        self._next_settings = now + SETTINGS_POLL_S
+        updated_at = self.db.settings_updated_at()
+        if updated_at == self._settings_updated_at:
+            return
+        self.reload_settings()
+        log.info(
+            "settings reloaded (%s): dose=%.3f L, heat=%.1f/%.1f C, ppl=%s",
+            self._settings_updated_at,
+            self._settings.dose_litres,
+            self._settings.heat_on_c,
+            self._settings.heat_off_c,
+            self._settings.pulses_per_litre,
+        )
 
     def _rising(self, pressed: bool, previous: bool) -> bool:
         return pressed and not previous
@@ -193,6 +216,7 @@ class Automaton:
 
     def step(self, now: float | None = None) -> Status:
         moment = time.monotonic() if now is None else now
+        self._poll_settings(moment)
         status = read_status(self.bus, self.board_addr)
         self._track_water(status)
         self._track_door(status)
@@ -209,6 +233,7 @@ class Automaton:
         self._next_climate = now
         self._next_lcd = now
         self._next_lcd_reinit = now
+        self._next_settings = now
         if self.lcd is not None:
             try:
                 self.lcd.init()

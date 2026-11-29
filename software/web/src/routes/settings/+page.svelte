@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { api, type Me, type Settings } from '#lib/api';
 
 	let me = $state<Me | null>(null);
@@ -7,16 +7,52 @@
 		pulses_per_litre: 450,
 		dose_litres: 1,
 		heat_on_c: 5,
-		heat_off_c: 8
+		heat_off_c: 8,
+		applied: true
 	});
 	let message = $state('');
 	let error = $state('');
 	let busy = $state(false);
+	let pollId: ReturnType<typeof setInterval> | null = null;
+
+	function stopPoll() {
+		if (pollId !== null) {
+			clearInterval(pollId);
+			pollId = null;
+		}
+	}
+
+	function applyView(view: Settings) {
+		const wasPending = form.applied === false;
+		form = view;
+		if (view.applied) {
+			stopPoll();
+			if (wasPending) {
+				message = 'Збережено і підхоплено автоматом';
+			}
+		}
+	}
+
+	function startPoll() {
+		stopPoll();
+		pollId = setInterval(async () => {
+			try {
+				applyView(await api.settings());
+			} catch {
+				/* keep waiting; automaton may still catch up */
+			}
+		}, 1000);
+	}
 
 	onMount(async () => {
 		me = await api.me();
-		form = await api.settings();
+		applyView(await api.settings());
+		if (!form.applied) {
+			startPoll();
+		}
 	});
+
+	onDestroy(stopPoll);
 
 	async function save(event: Event) {
 		event.preventDefault();
@@ -24,8 +60,13 @@
 		error = '';
 		message = '';
 		try {
-			form = await api.saveSettings(form);
-			message = 'Збережено';
+			applyView(await api.saveSettings(form));
+			message = form.applied
+				? 'Збережено і підхоплено автоматом'
+				: 'Збережено — очікуємо автомат…';
+			if (!form.applied) {
+				startPoll();
+			}
 		} catch (exc) {
 			error = exc instanceof Error ? exc.message : String(exc);
 		} finally {
@@ -62,6 +103,13 @@
 			</div>
 		{/if}
 	</form>
+	<p class="sync" class:ok={form.applied} class:pending={!form.applied}>
+		{#if form.applied}
+			Автомат працює з поточними параметрами
+		{:else}
+			Автомат ще не підхопив зміни…
+		{/if}
+	</p>
 	{#if message}<p>{message}</p>{/if}
 	{#if error}<p class="error">{error}</p>{/if}
 </section>
@@ -82,5 +130,18 @@
 
 	.actions {
 		grid-column: 1 / -1;
+	}
+
+	.sync {
+		margin: 1rem 0 0;
+		color: var(--muted);
+	}
+
+	.sync.ok {
+		color: var(--ok);
+	}
+
+	.sync.pending {
+		color: var(--warn);
 	}
 </style>

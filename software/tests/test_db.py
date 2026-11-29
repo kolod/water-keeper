@@ -8,6 +8,9 @@ from water.main import heater_should_run
 
 def test_settings_roundtrip(tmp_path: Path) -> None:
     db = Database(tmp_path / "water.db")
+    initial_updated_at = db.settings_updated_at()
+    assert initial_updated_at
+    assert db.settings_applied()
     updated = db.update_settings(
         pulses_per_litre=500,
         dose_litres=0.5,
@@ -16,6 +19,16 @@ def test_settings_roundtrip(tmp_path: Path) -> None:
     )
     assert updated.dose_pulses == 250
     assert db.get_settings() == updated
+    assert db.settings_updated_at() != initial_updated_at
+    assert not db.settings_applied()
+    view = db.settings_view()
+    assert view["applied"] is False
+    db.mark_settings_applied()
+    assert db.settings_applied()
+    after_first = db.settings_updated_at()
+    db.update_settings(dose_litres=1.0)
+    assert db.settings_updated_at() != after_first
+    assert not db.settings_applied()
     db.close()
 
 
