@@ -11,3 +11,7 @@ wheels/
 
 # Test cache
 .pytest_cache/
+
+# Local automaton database
+water.db
+*.db-journal

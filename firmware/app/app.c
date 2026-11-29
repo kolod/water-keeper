@@ -7,6 +7,7 @@
  *   STATUS      0x02 crc8                         -> 5-byte reply (see API.md)
  *   SET_OUTPUTS 0x03 mask state crc8              -> reserved outputs only
  *   DISPENSE    0x04 portion_le time_ms_le crc8   -> add to dose
+ *   CANCEL      0x05 crc8                         -> stop dispense, clear dose
  *
  * CRC-8 covers every byte before the CRC itself (including the command).
  * A command is one I2C write; STATUS then needs an I2C read for the reply.
@@ -29,6 +30,7 @@
 #define CMD_STATUS 0x02
 #define CMD_SET_OUTPUTS 0x03
 #define CMD_DISPENSE 0x04
+#define CMD_CANCEL 0x05
 
 #define STATUS_LEN 5
 #define RX_MAX 6
@@ -300,6 +302,10 @@ static void handle_write(void) {
     if (rx_len == 6 && rx_buf[0] == CMD_DISPENSE) {
         add_portion(le16(&rx_buf[1]));
         dispense_time_ms = le16(&rx_buf[3]);
+        return;
+    }
+    if (rx_len == 2 && rx_buf[0] == CMD_CANCEL) {
+        dispense_stop(true);
     }
 }
 

@@ -1,0 +1,60 @@
+from pathlib import Path
+
+import pytest
+
+from water.db import Database
+from water.main import heater_should_run
+
+
+def test_settings_roundtrip(tmp_path: Path) -> None:
+    db = Database(tmp_path / "water.db")
+    updated = db.update_settings(
+        pulses_per_litre=500,
+        dose_litres=0.5,
+        heat_on_c=3.0,
+        heat_off_c=6.0,
+    )
+    assert updated.dose_pulses == 250
+    assert db.get_settings() == updated
+    db.close()
+
+
+def test_heat_off_must_exceed_heat_on(tmp_path: Path) -> None:
+    db = Database(tmp_path / "water.db")
+    with pytest.raises(ValueError, match="heat_off_c"):
+        db.update_settings(heat_on_c=10.0, heat_off_c=9.0)
+    db.close()
+
+
+def test_water_totals_and_hourly_log(tmp_path: Path) -> None:
+    db = Database(tmp_path / "water.db")
+    db.add_water_pulses(450)
+    db.add_water_pulses(450)
+    assert db.total_water_pulses() == 900
+    rows = db._conn.execute("SELECT pulses FROM hourly_consumption").fetchall()
+    assert len(rows) == 1
+    assert rows[0]["pulses"] == 900
+    db.close()
+
+
+def test_door_and_climate_log(tmp_path: Path) -> None:
+    db = Database(tmp_path / "water.db")
+    db.log_door(True)
+    db.log_door(False)
+    db.log_climate(21.5, 40.0)
+    doors = db._conn.execute("SELECT is_open FROM door_events ORDER BY id").fetchall()
+    assert [row["is_open"] for row in doors] == [1, 0]
+    climate = db._conn.execute(
+        "SELECT temperature_c, humidity_rh FROM climate_log"
+    ).fetchone()
+    assert climate["temperature_c"] == 21.5
+    assert climate["humidity_rh"] == 40.0
+    db.close()
+
+
+def test_heater_hysteresis() -> None:
+    assert heater_should_run(4.0, 5.0, 8.0, currently_on=False) is True
+    assert heater_should_run(6.0, 5.0, 8.0, currently_on=False) is False
+    assert heater_should_run(7.9, 5.0, 8.0, currently_on=True) is True
+    assert heater_should_run(8.0, 5.0, 8.0, currently_on=True) is False
+    assert heater_should_run(None, 5.0, 8.0, currently_on=True) is True

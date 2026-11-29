@@ -9,8 +9,12 @@ dependencies = [
 ]
 
 [project.scripts]
-water = "water:main"
+water = "water.main:main"
 flash = "water.flash:main"
+board = "water.board:main"
+sht3x = "water.sht3x:main"
+settings = "water.settings_cli:main"
+lcd = "water.lcd:main"
 
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]

@@ -71,4 +71,15 @@ While `dose_count > 0` and the low-level sensor is inactive (`PD4 != 0`), the co
 
 The tank fill pump (`PB6`) runs whenever the high-level sensor is inactive (`PD5 != 0`), independent of dispense.
 
+## Cancel dispense
+
+**Write** two bytes:
+
+| Byte | Content |
+| --- | --- |
+| 0 | `0x05` |
+| 1 | CRC-8 of byte 0 |
+
+Stops the portion pump/valve sequence and clears the remaining dose. No reply is sent.
+
 A bare read with no prior command returns `0xFF` bytes.
