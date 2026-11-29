@@ -32,6 +32,31 @@ def test_settings_roundtrip(tmp_path: Path) -> None:
     db.close()
 
 
+def test_automaton_heartbeat_status(tmp_path: Path) -> None:
+    db = Database(tmp_path / "water.db")
+    status = db.automaton_status()
+    assert status["online"] is False
+    assert status["heartbeat_at"] is None
+
+    db.touch_automaton(
+        board_ok=True,
+        paused=True,
+        heater_on=False,
+        low_water=False,
+        door_open=True,
+        dose_pulses=225,
+    )
+    status = db.automaton_status()
+    assert status["online"] is True
+    assert status["board_ok"] is True
+    assert status["paused"] is True
+    assert status["door_open"] is True
+    assert status["dose_pulses"] == 225
+    assert status["dose_left_litres"] == 0.5
+    assert status["settings_applied"] is True
+    db.close()
+
+
 def test_heat_off_must_exceed_heat_on(tmp_path: Path) -> None:
     db = Database(tmp_path / "water.db")
     with pytest.raises(ValueError, match="heat_off_c"):

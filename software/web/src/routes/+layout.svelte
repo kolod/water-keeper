@@ -3,15 +3,28 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
-	import { api, type Me } from '#lib/api';
+	import { api, type AutomatonStatus, type Me } from '#lib/api';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
 	let me = $state<Me | null>(null);
+	let automaton = $state<AutomatonStatus | null>(null);
 	let bootstrapped = $state(false);
 	let error = $state('');
 
 	const publicPath = $derived($page.url.pathname === '/login');
+
+	async function refreshAutomaton() {
+		if (!me || publicPath) {
+			automaton = null;
+			return;
+		}
+		try {
+			automaton = await api.automaton();
+		} catch {
+			automaton = null;
+		}
+	}
 
 	onMount(async () => {
 		try {
@@ -21,16 +34,33 @@
 		} finally {
 			bootstrapped = true;
 		}
+		await refreshAutomaton();
+		const id = setInterval(refreshAutomaton, 5000);
+		return () => clearInterval(id);
 	});
 
 	$effect(() => {
 		if (!bootstrapped) return;
-		if (!me && !publicPath) {
-			goto('/login');
+		if (publicPath) {
+			if (me) goto('/');
+			return;
 		}
-		if (me && publicPath) {
-			goto('/');
+		if (me) {
+			refreshAutomaton();
+			return;
 		}
+		let cancelled = false;
+		api
+			.me()
+			.then((user) => {
+				if (!cancelled) me = user;
+			})
+			.catch(() => {
+				if (!cancelled) goto('/login');
+			});
+		return () => {
+			cancelled = true;
+		};
 	});
 
 	async function logout() {
@@ -59,7 +89,32 @@
 		<header class="top">
 			<div>
 				<div class="brand">Water Keeper</div>
-				<div class="muted">{me.username} · {me.role}</div>
+				<div class="muted">
+					{me.username} · {me.role}
+					{#if automaton}
+						·
+						<span
+							class="pulse"
+							class:ok={automaton.online && automaton.board_ok}
+							class:warn={automaton.online && !automaton.board_ok}
+							class:bad={!automaton.online}
+						>
+							{#if !automaton.online}
+								автомат офлайн
+							{:else if !automaton.board_ok}
+								плата недоступна
+							{:else if automaton.paused}
+								автомат: пауза
+							{:else if automaton.low_water}
+								автомат: немає води
+							{:else if automaton.dose_pulses > 0}
+								автомат: видача
+							{:else}
+								автомат онлайн
+							{/if}
+						</span>
+					{/if}
+				</div>
 			</div>
 			<nav>
 				<a href="/" class:active={$page.url.pathname === '/'}>Огляд</a>
@@ -114,5 +169,17 @@
 	nav a.active {
 		color: var(--text);
 		border-bottom-color: var(--accent);
+	}
+
+	.pulse.ok {
+		color: var(--ok);
+	}
+
+	.pulse.warn {
+		color: var(--warn);
+	}
+
+	.pulse.bad {
+		color: var(--danger);
 	}
 </style>

@@ -8,6 +8,16 @@
 	let doors = $state<{ ts: string; is_open: number }[]>([]);
 	let error = $state('');
 
+	function modeLabel(overview: Overview): string {
+		const a = overview.automaton;
+		if (!a.online) return 'офлайн';
+		if (!a.board_ok) return 'немає звʼязку з платою';
+		if (a.low_water) return 'немає води';
+		if (a.paused) return 'пауза';
+		if (a.dose_pulses > 0) return 'видача';
+		return 'готовий';
+	}
+
 	async function refresh() {
 		try {
 			[overview, consumption, climate, doors] = await Promise.all([
@@ -24,7 +34,7 @@
 
 	onMount(() => {
 		refresh();
-		const id = setInterval(refresh, 15000);
+		const id = setInterval(refresh, 5000);
 		return () => clearInterval(id);
 	});
 </script>
@@ -32,7 +42,27 @@
 {#if error}<p class="error">{error}</p>{/if}
 
 {#if overview}
-	<section class="grid cols-3">
+	<section class="grid cols-4">
+		<article class="card">
+			<div class="muted">Автомат</div>
+			<div class="metric" class:ok={overview.automaton.online && overview.automaton.board_ok} class:warn={overview.automaton.online && !overview.automaton.board_ok} class:bad={!overview.automaton.online}>
+				{modeLabel(overview)}
+			</div>
+			<div class="muted flags">
+				{#if overview.automaton.online}
+					<span>{overview.automaton.heater_on ? 'нагрів увімк.' : 'нагрів вимк.'}</span>
+					<span>{overview.automaton.door_open ? 'двері відч.' : 'двері зач.'}</span>
+					{#if overview.automaton.dose_pulses > 0}
+						<span>залишок {overview.automaton.dose_left_litres.toFixed(2)} л</span>
+					{/if}
+					{#if !overview.automaton.settings_applied}
+						<span class="warn-text">налаштування не підхоплені</span>
+					{/if}
+				{:else}
+					<span>немає heartbeat</span>
+				{/if}
+			</div>
+		</article>
 		<article class="card">
 			<div class="muted">Видано всього</div>
 			<div class="metric">{overview.total_litres.toFixed(2)} л</div>
@@ -108,8 +138,36 @@
 		margin: 0.35rem 0;
 	}
 
+	.metric.ok {
+		color: var(--ok);
+	}
+
+	.metric.warn {
+		color: var(--warn);
+	}
+
+	.metric.bad {
+		color: var(--danger);
+	}
+
+	.flags {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.65rem;
+	}
+
+	.warn-text {
+		color: var(--warn);
+	}
+
 	h2 {
 		margin: 0 0 0.75rem;
 		font-size: 1.2rem;
+	}
+
+	@media (min-width: 900px) {
+		:global(.grid.cols-4) {
+			grid-template-columns: repeat(4, minmax(0, 1fr));
+		}
 	}
 </style>

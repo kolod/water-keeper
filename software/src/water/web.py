@@ -134,7 +134,16 @@ def create_app(db: Database) -> FastAPI:
             "total_pulses": database.total_water_pulses(),
             "total_litres": database.total_water_pulses() / settings.pulses_per_litre,
             "latest_climate": climate[-1] if climate else None,
+            "automaton": database.automaton_status(),
         }
+
+    @app.get("/api/automaton")
+    def automaton(
+        user: Annotated[User, Depends(_current_user)],
+        database: Annotated[Database, Depends(_db)],
+    ):
+        del user
+        return database.automaton_status()
 
     @app.get("/api/settings")
     def get_settings(

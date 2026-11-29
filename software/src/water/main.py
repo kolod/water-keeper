@@ -41,6 +41,7 @@ CLIMATE_PERIOD_S = 60.0
 LCD_PERIOD_S = 0.5
 LCD_REINIT_PERIOD_S = 60.0
 SETTINGS_POLL_S = 1.0
+HEARTBEAT_PERIOD_S = 1.0
 DEFAULT_DB = Path("water.db")
 
 
@@ -87,6 +88,8 @@ class Automaton:
         self._next_lcd = 0.0
         self._next_lcd_reinit = 0.0
         self._next_settings = 0.0
+        self._next_heartbeat = 0.0
+        self._last_status: Status | None = None
         self._settings = db.get_settings()
         self._settings_updated_at = db.settings_updated_at()
         self.db.mark_settings_applied()
@@ -111,6 +114,22 @@ class Automaton:
             self._settings.heat_on_c,
             self._settings.heat_off_c,
             self._settings.pulses_per_litre,
+        )
+
+    def _heartbeat(self, now: float, *, board_ok: bool, status: Status | None) -> None:
+        if now < self._next_heartbeat:
+            return
+        self._next_heartbeat = now + HEARTBEAT_PERIOD_S
+        dose = 0 if status is None else status.dose
+        low_water = False if status is None else status.low_water
+        door_open = False if status is None else (not status.door_closed)
+        self.db.touch_automaton(
+            board_ok=board_ok,
+            paused=self.paused,
+            heater_on=self.heater_on,
+            low_water=low_water,
+            door_open=door_open,
+            dose_pulses=dose,
         )
 
     def _rising(self, pressed: bool, previous: bool) -> bool:
@@ -218,6 +237,7 @@ class Automaton:
         moment = time.monotonic() if now is None else now
         self._poll_settings(moment)
         status = read_status(self.bus, self.board_addr)
+        self._last_status = status
         self._track_water(status)
         self._track_door(status)
         self._handle_buttons(status)
@@ -225,6 +245,7 @@ class Automaton:
         if self._last_temperature_c is not None:
             self._apply_heater()
         self._update_lcd(status, moment)
+        self._heartbeat(moment, board_ok=True, status=status)
         return status
 
     def run(self) -> None:
@@ -234,6 +255,7 @@ class Automaton:
         self._next_lcd = now
         self._next_lcd_reinit = now
         self._next_settings = now
+        self._next_heartbeat = now
         if self.lcd is not None:
             try:
                 self.lcd.init()
@@ -254,6 +276,11 @@ class Automaton:
                 self.step(started)
             except (BoardError, OSError) as exc:
                 log.error("board poll failed: %s", exc)
+                self._heartbeat(
+                    started,
+                    board_ok=False,
+                    status=self._last_status,
+                )
             delay = period - (time.monotonic() - started)
             if delay > 0:
                 time.sleep(delay)

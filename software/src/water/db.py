@@ -19,6 +19,7 @@ DEFAULT_HEAT_OFF_C = 8.0
 
 DEFAULT_ADMIN_USERNAME = "admin"
 DEFAULT_ADMIN_PASSWORD = "admin"
+AUTOMATON_STALE_S = 5.0
 
 Role = Literal["admin", "service", "user"]
 ROLES: tuple[Role, ...] = ("admin", "service", "user")
@@ -176,6 +177,17 @@ class Database:
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 expires_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS runtime (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                heartbeat_at TEXT NOT NULL DEFAULT '',
+                board_ok INTEGER NOT NULL DEFAULT 0,
+                paused INTEGER NOT NULL DEFAULT 0,
+                heater_on INTEGER NOT NULL DEFAULT 0,
+                low_water INTEGER NOT NULL DEFAULT 0,
+                door_open INTEGER NOT NULL DEFAULT 0,
+                dose_pulses INTEGER NOT NULL DEFAULT 0
+            );
             """
         )
         cols = {
@@ -226,6 +238,8 @@ class Database:
             )
         if self._conn.execute("SELECT 1 FROM totals WHERE id = 1").fetchone() is None:
             self._conn.execute("INSERT INTO totals (id, water_pulses) VALUES (1, 0)")
+        if self._conn.execute("SELECT 1 FROM runtime WHERE id = 1").fetchone() is None:
+            self._conn.execute("INSERT INTO runtime (id) VALUES (1)")
         if self._conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None:
             self.create_user(
                 DEFAULT_ADMIN_USERNAME,
@@ -280,6 +294,79 @@ class Database:
             "updated_at": updated_at,
             "applied_at": applied_at,
             "applied": updated_at == applied_at,
+        }
+
+    def touch_automaton(
+        self,
+        *,
+        board_ok: bool,
+        paused: bool,
+        heater_on: bool,
+        low_water: bool,
+        door_open: bool,
+        dose_pulses: int,
+    ) -> None:
+        """Write a heartbeat so the web UI can tell the automaton is alive."""
+        self._conn.execute(
+            """
+            UPDATE runtime SET
+                heartbeat_at = ?,
+                board_ok = ?,
+                paused = ?,
+                heater_on = ?,
+                low_water = ?,
+                door_open = ?,
+                dose_pulses = ?
+            WHERE id = 1
+            """,
+            (
+                utc_now().isoformat(),
+                1 if board_ok else 0,
+                1 if paused else 0,
+                1 if heater_on else 0,
+                1 if low_water else 0,
+                1 if door_open else 0,
+                int(dose_pulses),
+            ),
+        )
+
+    def automaton_status(
+        self, *, stale_after_s: float = AUTOMATON_STALE_S
+    ) -> dict[str, object]:
+        row = self._conn.execute(
+            """
+            SELECT heartbeat_at, board_ok, paused, heater_on, low_water,
+                   door_open, dose_pulses
+            FROM runtime WHERE id = 1
+            """
+        ).fetchone()
+        heartbeat_at = str(row["heartbeat_at"] or "")
+        online = False
+        age_s: float | None = None
+        if heartbeat_at:
+            try:
+                stamp = datetime.fromisoformat(heartbeat_at)
+            except ValueError:
+                stamp = None
+            if stamp is not None:
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+                age_s = max(0.0, (utc_now() - stamp).total_seconds())
+                online = age_s <= stale_after_s
+        settings = self.get_settings()
+        dose_pulses = int(row["dose_pulses"])
+        return {
+            "online": online,
+            "heartbeat_at": heartbeat_at or None,
+            "age_s": age_s,
+            "board_ok": bool(row["board_ok"]) if online else False,
+            "paused": bool(row["paused"]),
+            "heater_on": bool(row["heater_on"]),
+            "low_water": bool(row["low_water"]),
+            "door_open": bool(row["door_open"]),
+            "dose_pulses": dose_pulses,
+            "dose_left_litres": dose_pulses / settings.pulses_per_litre,
+            "settings_applied": self.settings_applied(),
         }
 
     def set_settings(self, settings: Settings) -> None:

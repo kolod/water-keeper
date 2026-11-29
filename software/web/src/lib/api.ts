@@ -18,11 +18,26 @@ export type Settings = {
 	applied?: boolean;
 };
 
+export type AutomatonStatus = {
+	online: boolean;
+	heartbeat_at: string | null;
+	age_s: number | null;
+	board_ok: boolean;
+	paused: boolean;
+	heater_on: boolean;
+	low_water: boolean;
+	door_open: boolean;
+	dose_pulses: number;
+	dose_left_litres: number;
+	settings_applied: boolean;
+};
+
 export type Overview = {
 	settings: Settings;
 	total_pulses: number;
 	total_litres: number;
 	latest_climate: { ts: string; temperature_c: number; humidity_rh: number } | null;
+	automaton: AutomatonStatus;
 };
 
 export type UserRow = { id: number; username: string; role: Role };
@@ -58,6 +73,7 @@ export const api = {
 	logout: () => request<{ ok: boolean }>('/api/logout', { method: 'POST' }),
 	me: () => request<Me>('/api/me'),
 	overview: () => request<Overview>('/api/overview'),
+	automaton: () => request<AutomatonStatus>('/api/automaton'),
 	settings: () => request<Settings>('/api/settings'),
 	saveSettings: (body: Partial<Settings>) =>
 		request<Settings>('/api/settings', { method: 'PUT', body: JSON.stringify(body) }),
