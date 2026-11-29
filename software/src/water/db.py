@@ -2,15 +2,26 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import os
+import secrets
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Literal
 
 DEFAULT_PULSES_PER_LITRE = 450
 DEFAULT_DOSE_LITRES = 1.0
 DEFAULT_HEAT_ON_C = 5.0
 DEFAULT_HEAT_OFF_C = 8.0
+
+DEFAULT_ADMIN_USERNAME = "admin"
+DEFAULT_ADMIN_PASSWORD = "admin"
+
+Role = Literal["admin", "service", "user"]
+ROLES: tuple[Role, ...] = ("admin", "service", "user")
 
 
 @dataclass(frozen=True)
@@ -44,13 +55,61 @@ def hour_bucket(ts: datetime | None = None) -> str:
     return moment.isoformat()
 
 
+def hash_password(password: str, *, salt: bytes | None = None) -> str:
+    """Return a scrypt password hash (`scrypt$salt$hash`)."""
+    if not password:
+        raise ValueError("password must not be empty")
+    salt_bytes = salt if salt is not None else os.urandom(16)
+    digest = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt_bytes,
+        n=2**14,
+        r=8,
+        p=1,
+        dklen=32,
+    )
+    return (
+        "scrypt$"
+        f"{base64.urlsafe_b64encode(salt_bytes).decode('ascii')}$"
+        f"{base64.urlsafe_b64encode(digest).decode('ascii')}"
+    )
+
+
+def verify_password(password: str, encoded: str) -> bool:
+    try:
+        kind, salt_b64, digest_b64 = encoded.split("$", 2)
+    except ValueError:
+        return False
+    if kind != "scrypt":
+        return False
+    salt = base64.urlsafe_b64decode(salt_b64.encode("ascii"))
+    return secrets.compare_digest(hash_password(password, salt=salt), encoded)
+
+
+@dataclass(frozen=True)
+class User:
+    id: int
+    username: str
+    role: Role
+
+    def can_edit_settings(self) -> bool:
+        return self.role in ("admin", "service")
+
+    def can_manage_users(self) -> bool:
+        return self.role == "admin"
+
+
 class Database:
     """Persistent settings, totals, and event logs."""
 
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.path, isolation_level=None)
+        self._conn = sqlite3.connect(
+            self.path,
+            isolation_level=None,
+            check_same_thread=False,
+        )
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._migrate()
@@ -97,6 +156,20 @@ class Database:
                 ts TEXT NOT NULL,
                 is_open INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL CHECK (role IN ('admin', 'service', 'user')),
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                token TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                expires_at TEXT NOT NULL
+            );
             """
         )
         row = self._conn.execute("SELECT 1 FROM settings WHERE id = 1").fetchone()
@@ -123,6 +196,12 @@ class Database:
             )
         if self._conn.execute("SELECT 1 FROM totals WHERE id = 1").fetchone() is None:
             self._conn.execute("INSERT INTO totals (id, water_pulses) VALUES (1, 0)")
+        if self._conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None:
+            self.create_user(
+                DEFAULT_ADMIN_USERNAME,
+                DEFAULT_ADMIN_PASSWORD,
+                role="admin",
+            )
 
     def get_settings(self) -> Settings:
         row = self._conn.execute(
@@ -221,3 +300,158 @@ class Database:
             "INSERT INTO door_events (ts, is_open) VALUES (?, ?)",
             (utc_now().isoformat(), 1 if is_open else 0),
         )
+
+    def _user_from_row(self, row: sqlite3.Row) -> User:
+        role = row["role"]
+        if role not in ROLES:
+            raise ValueError(f"invalid role: {role}")
+        return User(id=int(row["id"]), username=str(row["username"]), role=role)
+
+    def create_user(self, username: str, password: str, *, role: Role) -> User:
+        name = username.strip()
+        if not name:
+            raise ValueError("username must not be empty")
+        if role not in ROLES:
+            raise ValueError(f"role must be one of {ROLES}")
+        cur = self._conn.execute(
+            """
+            INSERT INTO users (username, password_hash, role, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (name, hash_password(password), role, utc_now().isoformat()),
+        )
+        return User(id=int(cur.lastrowid), username=name, role=role)
+
+    def list_users(self) -> list[User]:
+        rows = self._conn.execute(
+            "SELECT id, username, role FROM users ORDER BY username COLLATE NOCASE"
+        ).fetchall()
+        return [self._user_from_row(row) for row in rows]
+
+    def get_user(self, user_id: int) -> User | None:
+        row = self._conn.execute(
+            "SELECT id, username, role FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+        return None if row is None else self._user_from_row(row)
+
+    def get_user_by_username(self, username: str) -> User | None:
+        row = self._conn.execute(
+            "SELECT id, username, role FROM users WHERE username = ? COLLATE NOCASE",
+            (username.strip(),),
+        ).fetchone()
+        return None if row is None else self._user_from_row(row)
+
+    def authenticate(self, username: str, password: str) -> User | None:
+        row = self._conn.execute(
+            """
+            SELECT id, username, role, password_hash
+            FROM users WHERE username = ? COLLATE NOCASE
+            """,
+            (username.strip(),),
+        ).fetchone()
+        if row is None or not verify_password(password, row["password_hash"]):
+            return None
+        return self._user_from_row(row)
+
+    def set_user_password(self, user_id: int, password: str) -> None:
+        if self.get_user(user_id) is None:
+            raise ValueError("user not found")
+        self._conn.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ?",
+            (hash_password(password), user_id),
+        )
+
+    def set_user_role(self, user_id: int, role: Role) -> User:
+        if role not in ROLES:
+            raise ValueError(f"role must be one of {ROLES}")
+        user = self.get_user(user_id)
+        if user is None:
+            raise ValueError("user not found")
+        if user.role == "admin" and role != "admin":
+            admins = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM users WHERE role = 'admin'"
+            ).fetchone()["n"]
+            if int(admins) <= 1:
+                raise ValueError("cannot demote the last admin")
+        self._conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, user_id))
+        updated = self.get_user(user_id)
+        assert updated is not None
+        return updated
+
+    def delete_user(self, user_id: int) -> None:
+        user = self.get_user(user_id)
+        if user is None:
+            raise ValueError("user not found")
+        if user.role == "admin":
+            admins = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM users WHERE role = 'admin'"
+            ).fetchone()["n"]
+            if int(admins) <= 1:
+                raise ValueError("cannot delete the last admin")
+        self._conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+
+    def create_session(self, user_id: int, *, days: int = 14) -> str:
+        token = secrets.token_urlsafe(32)
+        expires = utc_now() + timedelta(days=days)
+        self._conn.execute(
+            "INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
+            (token, user_id, expires.isoformat()),
+        )
+        return token
+
+    def user_for_session(self, token: str | None) -> User | None:
+        if not token:
+            return None
+        row = self._conn.execute(
+            """
+            SELECT u.id, u.username, u.role, s.expires_at
+            FROM sessions s
+            JOIN users u ON u.id = s.user_id
+            WHERE s.token = ?
+            """,
+            (token,),
+        ).fetchone()
+        if row is None:
+            return None
+        expires = datetime.fromisoformat(row["expires_at"])
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        if expires < utc_now():
+            self._conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+            return None
+        return self._user_from_row(row)
+
+    def delete_session(self, token: str | None) -> None:
+        if token:
+            self._conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+
+    def recent_climate(self, limit: int = 48) -> list[dict[str, object]]:
+        rows = self._conn.execute(
+            """
+            SELECT ts, temperature_c, humidity_rh
+            FROM climate_log ORDER BY id DESC LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return [dict(row) for row in reversed(rows)]
+
+    def recent_consumption(self, limit: int = 48) -> list[dict[str, object]]:
+        rows = self._conn.execute(
+            """
+            SELECT hour, pulses FROM hourly_consumption
+            ORDER BY hour DESC LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return [dict(row) for row in reversed(rows)]
+
+    def recent_doors(self, limit: int = 50) -> list[dict[str, object]]:
+        rows = self._conn.execute(
+            """
+            SELECT ts, is_open FROM door_events
+            ORDER BY id DESC LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return [dict(row) for row in rows]

@@ -15,3 +15,8 @@ wheels/
 # Local automaton database
 water.db
 *.db-journal
+
+# Svelte / Node
+web/node_modules/
+web/.svelte-kit/
+web/build/

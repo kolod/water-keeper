@@ -32,6 +32,34 @@ in `/var/lib/water-keeper/water.db`, and runs as the current user with the
 I2C tools (`water`, `board`, `flash`, `sht3x`, `lcd`) refuse to start while the
 daemon is running and print how to stop it (`sudo systemctl stop water-keeper`).
 
+## Web UI
+
+Svelte monitoring/settings panel served by FastAPI from the same SQLite DB.
+
+Roles:
+
+- `admin` — full access, including users
+- `service` — settings and logs; cannot create users or change roles
+- `user` — read-only
+
+Default account after first DB init: `admin` / `admin`.
+
+```bash
+cd software/web
+npm install
+npm run build
+cd ..
+uv sync
+uv run web --db water.db --host 0.0.0.0 --port 8080
+```
+
+Open `http://<host>:8080`. For frontend development with API proxy:
+
+```bash
+uv run web --db water.db --port 8080
+cd web && npm run dev -- --port 5173
+```
+
 ## Automaton
 
 Polls the board at 10 Hz and the SHT3x once a minute. The 20×4 HD44780 shows

@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from water.db import Database
+from water.db import Database, verify_password
 from water.main import heater_should_run
 
 
@@ -58,3 +58,34 @@ def test_heater_hysteresis() -> None:
     assert heater_should_run(7.9, 5.0, 8.0, currently_on=True) is True
     assert heater_should_run(8.0, 5.0, 8.0, currently_on=True) is False
     assert heater_should_run(None, 5.0, 8.0, currently_on=True) is True
+
+
+def test_default_admin_and_roles(tmp_path: Path) -> None:
+    db = Database(tmp_path / "water.db")
+    admin = db.authenticate("admin", "admin")
+    assert admin is not None
+    assert admin.role == "admin"
+    assert admin.can_manage_users()
+
+    service = db.create_user("tech", "secret", role="service")
+    assert service.can_edit_settings()
+    assert not service.can_manage_users()
+
+    viewer = db.create_user("viewer", "secret", role="user")
+    assert not viewer.can_edit_settings()
+
+    token = db.create_session(admin.id)
+    session_user = db.user_for_session(token)
+    assert session_user is not None
+    assert session_user.username == "admin"
+    db.delete_session(token)
+    assert db.user_for_session(token) is None
+    db.close()
+
+
+def test_password_hash_roundtrip() -> None:
+    from water.db import hash_password
+
+    hashed = hash_password("secret")
+    assert verify_password("secret", hashed)
+    assert not verify_password("wrong", hashed)

@@ -1,0 +1,125 @@
+:root {
+	color-scheme: dark;
+	--bg: #0b1418;
+	--bg-elevated: #122028;
+	--line: #1f3640;
+	--text: #e7f2f4;
+	--muted: #8eabb3;
+	--accent: #2ec4b6;
+	--accent-dim: #1a8f85;
+	--danger: #e4572e;
+	--warn: #f0a202;
+	--ok: #3ddc97;
+	--font-display: "Source Serif 4", "Iowan Old Style", "Palatino Linotype", Palatino, serif;
+	--font-body: "IBM Plex Sans", "Segoe UI", sans-serif;
+	--radius: 10px;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	margin: 0;
+	min-height: 100%;
+	background:
+		radial-gradient(1200px 600px at 10% -10%, #16343c 0%, transparent 55%),
+		radial-gradient(900px 500px at 100% 0%, #10262e 0%, transparent 50%),
+		var(--bg);
+	color: var(--text);
+	font-family: var(--font-body);
+}
+
+a {
+	color: var(--accent);
+	text-decoration: none;
+}
+
+h1,
+h2,
+.brand {
+	font-family: var(--font-display);
+	font-weight: 600;
+	letter-spacing: 0.01em;
+}
+
+button,
+input,
+select {
+	font: inherit;
+}
+
+button {
+	cursor: pointer;
+	border: 0;
+	border-radius: 999px;
+	padding: 0.65rem 1.1rem;
+	background: linear-gradient(180deg, var(--accent), var(--accent-dim));
+	color: #04201d;
+	font-weight: 600;
+}
+
+button.secondary {
+	background: transparent;
+	color: var(--text);
+	border: 1px solid var(--line);
+}
+
+button:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+input,
+select {
+	width: 100%;
+	border: 1px solid var(--line);
+	background: #0a151a;
+	color: var(--text);
+	border-radius: 8px;
+	padding: 0.65rem 0.75rem;
+}
+
+.card {
+	background: color-mix(in srgb, var(--bg-elevated) 92%, black);
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	padding: 1rem 1.1rem;
+}
+
+.muted {
+	color: var(--muted);
+}
+
+.grid {
+	display: grid;
+	gap: 1rem;
+}
+
+@media (min-width: 900px) {
+	.grid.cols-3 {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+
+	.grid.cols-2 {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
+table {
+	width: 100%;
+	border-collapse: collapse;
+}
+
+th,
+td {
+	text-align: left;
+	padding: 0.55rem 0.4rem;
+	border-bottom: 1px solid var(--line);
+	font-size: 0.95rem;
+}
+
+.error {
+	color: var(--danger);
+}
